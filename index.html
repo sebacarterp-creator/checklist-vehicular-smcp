@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no">
 <title>Checklist Camioneta — Inspección pre-uso</title>
+<link rel="manifest" href="./manifest.json">
+<meta name="theme-color" content="#182430">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Checklist Vehicular">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <style>
@@ -1880,7 +1886,17 @@ document.getElementById('resetBtn').addEventListener('click', ()=>{
   confirmEl.classList.remove('show');
   document.getElementById('driverScreen').style.display = 'none';
   document.getElementById('driverDocsScreen').style.display = 'none';
-  document.getElementById('app').style.display = 'flex';
+  hideAllScreens();
+  if(currentUser && currentUser.role==='admin'){
+    adminScreen.style.display = 'flex';
+    renderAdminDashboardTab();
+  } else if(currentUser && currentUser.role==='supervisor'){
+    supervisorScreen.style.display = 'flex';
+    renderSupervisorList();
+  } else {
+    document.getElementById('app').style.display = 'flex';
+  }
+  updateMenuBadges();
 });
 
 // compute perfectly straight leader lines (CSS rotation, not a stretched SVG viewBox —
@@ -2070,7 +2086,7 @@ function renderAdminItemsTab(){
 
 function renderAdminHistoryTab(){
   adminBody.innerHTML = '';
-  renderHistoryList(adminBody, false);
+  renderHistoryList(adminBody, true);
 }
 
 // ============ SUPERVISOR: LISTA + DETALLE ============
@@ -2254,14 +2270,14 @@ function renderHistoryDetail(container, item, withActions){
       await sbReviewChecklist(item.id, 'aprobado');
       item.estado = 'aprobado';
       updateMenuBadges();
-      renderSupervisorList();
+      if(currentUser.role==='admin') renderAdminHistoryTab(); else renderSupervisorList();
     });
     actions.querySelector('.reject-btn').addEventListener('click', async ()=>{
       actions.querySelectorAll('button').forEach(b=>b.disabled=true);
       await sbReviewChecklist(item.id, 'rechazado');
       item.estado = 'rechazado';
       updateMenuBadges();
-      renderSupervisorList();
+      if(currentUser.role==='admin') renderAdminHistoryTab(); else renderSupervisorList();
     });
     container.appendChild(actions);
   }
@@ -2766,6 +2782,12 @@ function renderMenuMain(){
     { label:'🔒 Cambiar contraseña', action: renderMenuChangePass },
   ];
   if(currentUser && (currentUser.role==='admin' || currentUser.role==='supervisor')){
+    items.push({ label:'🚗 Hacer checklist', action: ()=>{
+      closeMenu();
+      hideAllScreens();
+      document.getElementById('app').style.display = 'flex';
+      renderPlateSelect();
+    }});
     items.push({ label:'⏰ Vencimientos', action: renderMenuExpirations });
   }
   if(currentUser && currentUser.role==='admin'){
@@ -3097,6 +3119,14 @@ themeToggleBtn.addEventListener('click', ()=>{
   currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
   applyTheme(currentTheme);
 });
+</script>
+
+<script>
+if('serviceWorker' in navigator){
+  window.addEventListener('load', ()=>{
+    navigator.serviceWorker.register('./sw.js').catch(err=>console.error('SW error', err));
+  });
+}
 </script>
 
 </body>
