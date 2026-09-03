@@ -1150,7 +1150,10 @@ function renderDocsScreen(){
     card.className = 'ccp-card doc-card' + (hasFile ? ' has-file' : '');
     card.innerHTML = `
       <div class="ccp-title">${item.label}</div>
-      <div class="doc-dropzone">📷 Toca para tomar o subir una foto</div>
+      <div class="doc-dropzone" style="display:flex; gap:8px;">
+        <button type="button" class="doc-btn-camera" style="flex:1; background:none; border:1px dashed currentColor; border-radius:8px; padding:10px; color:inherit; font:inherit; cursor:pointer;">📷 Cámara</button>
+        <button type="button" class="doc-btn-gallery" style="flex:1; background:none; border:1px dashed currentColor; border-radius:8px; padding:10px; color:inherit; font:inherit; cursor:pointer;">🖼 Galería</button>
+      </div>
       <div class="doc-preview">
         <img src="${entry.previewUrl||''}" alt="">
         <div class="doc-filename">${entry.fileName||''}</div>
@@ -1161,13 +1164,17 @@ function renderDocsScreen(){
         <label>Fecha de vencimiento</label>
         <input type="date" class="doc-date" value="${entry.date||''}">
       </div>` : ''}
-      <input type="file" accept="image/*" class="doc-file-input" style="display:none;">
+      <input type="file" accept="image/*" capture="environment" class="doc-file-input-camera" style="display:none;">
+      <input type="file" accept="image/*" class="doc-file-input-gallery" style="display:none;">
     `;
-    const dropzone = card.querySelector('.doc-dropzone');
-    const fileInput = card.querySelector('.doc-file-input');
+    const cameraBtn = card.querySelector('.doc-btn-camera');
+    const galleryBtn = card.querySelector('.doc-btn-gallery');
+    const cameraInput = card.querySelector('.doc-file-input-camera');
+    const galleryInput = card.querySelector('.doc-file-input-gallery');
     const removeBtn = card.querySelector('.doc-remove');
-    dropzone.addEventListener('click', ()=> fileInput.click());
-    fileInput.addEventListener('change', ()=>{
+    cameraBtn.addEventListener('click', ()=> cameraInput.click());
+    galleryBtn.addEventListener('click', ()=> galleryInput.click());
+    const handleDocFile = (fileInput)=>{
       const file = fileInput.files[0];
       if(!file) return;
       const reader = new FileReader();
@@ -1178,7 +1185,9 @@ function renderDocsScreen(){
         updateDocsScreen();
       };
       reader.readAsDataURL(file);
-    });
+    };
+    cameraInput.addEventListener('change', ()=> handleDocFile(cameraInput));
+    galleryInput.addEventListener('change', ()=> handleDocFile(galleryInput));
     removeBtn.addEventListener('click', ()=>{
       entry.fileName = null;
       entry.previewUrl = null;
@@ -3027,7 +3036,10 @@ function renderVehicleDocs(vehicle){
     card.className = 'ccp-card doc-card' + (hasFile ? ' has-file' : '');
     card.innerHTML = `
       <div class="ccp-title">${name}</div>
-      <div class="doc-dropzone">📷 Toca para tomar o subir una foto</div>
+      <div class="doc-dropzone" style="display:flex; gap:8px;">
+        <button type="button" class="doc-btn-camera" style="flex:1; background:none; border:1px dashed currentColor; border-radius:8px; padding:10px; color:inherit; font:inherit; cursor:pointer;">📷 Cámara</button>
+        <button type="button" class="doc-btn-gallery" style="flex:1; background:none; border:1px dashed currentColor; border-radius:8px; padding:10px; color:inherit; font:inherit; cursor:pointer;">🖼 Galería</button>
+      </div>
       <div class="doc-preview">
         <img src="${entry.previewUrl||''}" alt="">
         <div class="doc-filename">${entry.fileName||''}</div>
@@ -3046,13 +3058,17 @@ function renderVehicleDocs(vehicle){
           `}
         </div>
       `).join('')}
-      <input type="file" accept="image/*" class="doc-file-input" style="display:none;">
+      <input type="file" accept="image/*" capture="environment" class="doc-file-input-camera" style="display:none;">
+      <input type="file" accept="image/*" class="doc-file-input-gallery" style="display:none;">
     `;
-    const dropzone = card.querySelector('.doc-dropzone');
-    const fileInput = card.querySelector('.doc-file-input');
+    const cameraBtn = card.querySelector('.doc-btn-camera');
+    const galleryBtn = card.querySelector('.doc-btn-gallery');
+    const cameraInput = card.querySelector('.doc-file-input-camera');
+    const galleryInput = card.querySelector('.doc-file-input-gallery');
     const removeBtn = card.querySelector('.doc-remove');
-    dropzone.addEventListener('click', ()=> fileInput.click());
-    fileInput.addEventListener('change', ()=>{
+    cameraBtn.addEventListener('click', ()=> cameraInput.click());
+    galleryBtn.addEventListener('click', ()=> galleryInput.click());
+    const handleVehicleDocFile = (fileInput)=>{
       const file = fileInput.files[0];
       if(!file) return;
       const reader = new FileReader();
@@ -3063,7 +3079,9 @@ function renderVehicleDocs(vehicle){
         renderVehicleDocs(vehicle);
       };
       reader.readAsDataURL(file);
-    });
+    };
+    cameraInput.addEventListener('change', ()=> handleVehicleDocFile(cameraInput));
+    galleryInput.addEventListener('change', ()=> handleVehicleDocFile(galleryInput));
     removeBtn.addEventListener('click', ()=>{
       entry.fileName = null;
       entry.previewUrl = null;
