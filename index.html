@@ -1570,7 +1570,7 @@ const ZONES = {
   },
   cabina: {
     title:'Cabina y documentos',
-    items:['Cinturones de seguridad','Freno de mano','Parabrisas sin grietas','Extintor','Radio transmisor con frecuencia carretera cargada','KM actual de camioneta','KM de próxima mantención','Revisión técnica','Permiso de circulación']
+    items:['Cinturones de seguridad','Freno de mano','Parabrisas sin grietas','Extintor','Radio transmisor con frecuencia carretera cargada','KM actual de camioneta','KM de próxima mantención','Revisión técnica','Permiso de circulación','Seguro Obligatorio']
   },
   tolva: {
     title:'Pick up y equipamiento',
@@ -1597,6 +1597,9 @@ const EXTRA_FIELDS = {
     {key:'vencimiento', label:'Fecha de vencimiento', type:'date'}
   ],
   'Permiso de circulación': [
+    {key:'vencimiento', label:'Fecha de vencimiento', type:'date'}
+  ],
+  'Seguro Obligatorio': [
     {key:'vencimiento', label:'Fecha de vencimiento', type:'date'}
   ],
   'Control de torque': [
@@ -1987,7 +1990,7 @@ window.addEventListener('resize', updateLeaderLines);
 <script>
 // ============ AUTENTICACIÓN Y ROLES ============
 // ============ CAMIONETAS (desde Supabase) ============
-const VEHICLE_DOC_NAMES = ['Extintor', 'Revisión técnica', 'Permiso de circulación', 'Control de torque'];
+const VEHICLE_DOC_NAMES = ['Extintor', 'Revisión técnica', 'Permiso de circulación', 'Seguro Obligatorio', 'Control de torque'];
 let VEHICLES = [];
 
 function renderPlateSelect(){
@@ -2539,24 +2542,89 @@ function urgentExpirationsCount(){
   return collectExpirations().filter(x=>x.level!=='ok').length;
 }
 
-function renderExpirationsList(container){
+function renderExpirationsList(container, group){
   const list = collectExpirations();
   if(list.length===0){
     container.innerHTML = '<div class="risk-empty">Sin fechas de vencimiento registradas</div>';
     return;
   }
-  list.forEach(x=>{
+
+  container.innerHTML = '';
+
+  // ---- vista raíz: dos botones grandes (Camionetas / Conductores) ----
+  if(!group){
+    const groups = [
+      { key:'vehiculo', label:'Camionetas', icon:'🚚' },
+      { key:'conductor', label:'Conductores', icon:'👤' },
+    ];
     const row = document.createElement('div');
-    row.className = 'zone-admin-item';
-    const statusClass = x.level==='red' ? 'status-rechazado' : x.level==='amber' ? 'status-pendiente' : 'status-aprobado';
-    const dayTxt = x.days < 0 ? `Vencido hace ${Math.abs(x.days)} días` : x.days===0 ? 'Vence hoy' : `Vence en ${x.days} días`;
-    const ownerTag = x.ownerType==='conductor' ? `👤 ${x.owner}` : `🚚 ${x.owner}`;
-    const sourceTag = x.fromAdmin ? ' · registro admin' : '';
-    row.innerHTML = `
-      <span>${x.label}<br><span style="color:var(--text-faint); font-family:'IBM Plex Mono',monospace; font-size:10px;">${ownerTag} · ${x.date}${sourceTag}</span></span>
-      <span class="history-status ${statusClass}" style="white-space:nowrap;">${dayTxt}</span>
-    `;
+    row.style.cssText = 'display:flex; gap:10px;';
+    groups.forEach(g=>{
+      const items = list.filter(x=>x.ownerType===g.key);
+      const urgent = items.filter(x=>x.level!=='ok').length;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.style.cssText = `flex:1; background:var(--bg-elev); border:1px solid var(--line); border-radius:14px; padding:16px 10px; text-align:center; color:var(--text); font-family:inherit; cursor:pointer;`;
+      const countColor = urgent>0 ? 'var(--red-matte)' : 'var(--text-dim)';
+      const countTxt = items.length===0 ? 'Sin vencimientos' : `${items.length} documento${items.length===1?'':'s'}${urgent>0 ? ' · '+urgent+' urgente'+(urgent===1?'':'s') : ''}`;
+      btn.innerHTML = `
+        <div style="font-size:22px;">${g.icon}</div>
+        <div style="font-size:14px; font-weight:600; margin-top:6px;">${g.label}</div>
+        <div style="font-size:11px; color:${countColor}; margin-top:2px;">${countTxt}</div>
+      `;
+      btn.addEventListener('click', ()=> renderExpirationsList(container, g.key));
+      row.appendChild(btn);
+    });
     container.appendChild(row);
+    return;
+  }
+
+  // ---- vista de detalle: agrupado por camioneta o por conductor ----
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'detail-back';
+  back.textContent = '← Volver';
+  back.addEventListener('click', ()=> renderExpirationsList(container));
+  container.appendChild(back);
+
+  const filtered = list.filter(x=>x.ownerType===group);
+  if(filtered.length===0){
+    const empty = document.createElement('div');
+    empty.className = 'risk-empty';
+    empty.textContent = 'Sin vencimientos en este grupo';
+    container.appendChild(empty);
+    return;
+  }
+
+  const byOwner = {};
+  filtered.forEach(x=>{ (byOwner[x.owner] = byOwner[x.owner] || []).push(x); });
+  const ownersSorted = Object.keys(byOwner).sort((a,b)=>{
+    const minA = Math.min(...byOwner[a].map(x=>x.days));
+    const minB = Math.min(...byOwner[b].map(x=>x.days));
+    return minA - minB;
+  });
+
+  ownersSorted.forEach(owner=>{
+    const card = document.createElement('div');
+    card.className = 'zone-admin-card';
+    card.style.marginBottom = '10px';
+    const title = document.createElement('div');
+    title.className = 'zone-admin-title';
+    title.textContent = owner;
+    card.appendChild(title);
+    byOwner[owner].sort((a,b)=>a.days-b.days).forEach(x=>{
+      const row = document.createElement('div');
+      row.className = 'zone-admin-item';
+      const statusClass = x.level==='red' ? 'status-rechazado' : x.level==='amber' ? 'status-pendiente' : 'status-aprobado';
+      const dayTxt = x.days < 0 ? `Vencido hace ${Math.abs(x.days)} días` : x.days===0 ? 'Vence hoy' : `Vence en ${x.days} días`;
+      const sourceTag = x.fromAdmin ? ' · registro admin' : '';
+      row.innerHTML = `
+        <span>${x.label}<br><span style="color:var(--text-faint); font-family:'IBM Plex Mono',monospace; font-size:10px;">${x.date}${sourceTag}</span></span>
+        <span class="history-status ${statusClass}" style="white-space:nowrap;">${dayTxt}</span>
+      `;
+      card.appendChild(row);
+    });
+    container.appendChild(card);
   });
 }
 
@@ -2817,7 +2885,7 @@ function generatePDF(record){
   if(record.risksSnapshot.length){
     ensureSpace(24);
     doc.setFont('helvetica','bold'); doc.setFontSize(10.5); doc.setTextColor(0,0,0);
-    doc.text('Riesgos en la ruta — ese día', M, y);
+    doc.text('Otros riesgos', M, y);
     y += 14;
     record.risksSnapshot.forEach(r=>{
       const medLine = doc.splitTextToSize('· '+r.medidas.join('   ·   '), W-2*M-16);
