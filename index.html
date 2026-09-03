@@ -1161,7 +1161,7 @@ function renderDocsScreen(){
         <label>Fecha de vencimiento</label>
         <input type="date" class="doc-date" value="${entry.date||''}">
       </div>` : ''}
-      <input type="file" accept="image/*" capture="environment" class="doc-file-input" style="display:none;">
+      <input type="file" accept="image/*" class="doc-file-input" style="display:none;">
     `;
     const dropzone = card.querySelector('.doc-dropzone');
     const fileInput = card.querySelector('.doc-file-input');
@@ -3046,7 +3046,7 @@ function renderVehicleDocs(vehicle){
           `}
         </div>
       `).join('')}
-      <input type="file" accept="image/*" capture="environment" class="doc-file-input" style="display:none;">
+      <input type="file" accept="image/*" class="doc-file-input" style="display:none;">
     `;
     const dropzone = card.querySelector('.doc-dropzone');
     const fileInput = card.querySelector('.doc-file-input');
