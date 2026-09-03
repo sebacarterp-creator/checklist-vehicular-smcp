@@ -1092,6 +1092,21 @@ async function sbCallManageUsers(action, payload){
   });
   return await res.json();
 }
+
+// ---------- ítems de zona (editables por el Administrador) ----------
+// se guardan como un único registro jsonb en app_settings, para que el
+// cambio se vea igual en todos los celulares (antes esto solo vivía en
+// memoria y se perdía al recargar la página)
+async function sbFetchZoneItems(){
+  const { data, error } = await sb.from('app_settings').select('zone_items').eq('id', 1).single();
+  if(error){ console.error('sbFetchZoneItems error', error); return null; }
+  return data ? data.zone_items : null;
+}
+async function sbSaveZoneItems(zoneItemsMap){
+  return await sb.from('app_settings').update({
+    zone_items: zoneItemsMap, updated_at: new Date().toISOString(),
+  }).eq('id', 1);
+}
 </script>
 
 <script>
@@ -1607,11 +1622,14 @@ const DATA_ITEMS = {
   'KM de próxima mantención': {key:'valor', label:'KM próxima mantención', placeholder:''}
 };
 
-Object.keys(ZONES).forEach(id=>{
-  state[id] = ZONES[id].items.map(name=>
-    DATA_ITEMS[name] ? {value:''} : {status:null, note:'', extra:{}}
-  );
-});
+function rebuildZoneState(){
+  Object.keys(ZONES).forEach(id=>{
+    state[id] = ZONES[id].items.map(name=>
+      DATA_ITEMS[name] ? {value:''} : {status:null, note:'', extra:{}}
+    );
+  });
+}
+rebuildZoneState();
 
 let currentZone = null;
 
@@ -2025,6 +2043,14 @@ async function doLogin(){
   VEHICLES = await sbFetchVehicles();
   submittedChecklists = await sbFetchChecklists();
 
+  const savedZoneItems = await sbFetchZoneItems();
+  if(savedZoneItems){
+    Object.keys(savedZoneItems).forEach(zoneId=>{
+      if(ZONES[zoneId]) ZONES[zoneId].items = savedZoneItems[zoneId];
+    });
+  }
+  rebuildZoneState();
+
   if(currentUser.role==='admin'){
     adminScreen.style.display = 'flex';
     renderAdminDashboardTab();
@@ -2073,8 +2099,27 @@ tabHistoryBtn.addEventListener('click', ()=>{
   renderAdminHistoryTab();
 });
 
+function currentZoneItemsMap(){
+  const map = {};
+  Object.keys(ZONES).forEach(id=>{ map[id] = ZONES[id].items; });
+  return map;
+}
+
+async function persistZoneItems(statusEl){
+  if(statusEl) statusEl.textContent = 'Guardando…';
+  const { error } = await sbSaveZoneItems(currentZoneItemsMap());
+  if(statusEl) statusEl.textContent = error ? 'Error al guardar — reintenta' : '✓ Guardado';
+  if(error) console.error('persistZoneItems error', error);
+  if(statusEl) setTimeout(()=>{ if(statusEl) statusEl.textContent = ''; }, 1800);
+}
+
 function renderAdminItemsTab(){
   adminBody.innerHTML = '';
+  const status = document.createElement('div');
+  status.className = 'risk-empty';
+  status.style.textAlign = 'right';
+  status.id = 'zoneItemsSaveStatus';
+  adminBody.appendChild(status);
   Object.keys(ZONES).forEach(zoneId=>{
     const zone = ZONES[zoneId];
     const card = document.createElement('div');
@@ -2092,34 +2137,49 @@ function renderAdminItemsTab(){
       const row = document.createElement('div');
       row.className = 'zone-admin-item';
       row.innerHTML = `<span>${itemName}</span><button type="button">Eliminar</button>`;
-      row.querySelector('button').addEventListener('click', ()=>{
+      row.querySelector('button').addEventListener('click', async ()=>{
         zone.items.splice(idx,1);
-        state[zoneId] = zone.items.map(name=>
-          DATA_ITEMS[name] ? {value:''} : {status:null, note:'', extra:{}}
-        );
+        rebuildZoneState();
         renderAdminItemsTab();
+        await persistZoneItems(document.getElementById('zoneItemsSaveStatus'));
       });
       itemsWrap.appendChild(row);
     });
     const input = card.querySelector('input');
     const addBtn = card.querySelector('.zone-admin-add button');
-    addBtn.addEventListener('click', ()=>{
+    addBtn.addEventListener('click', async ()=>{
       const val = input.value.trim();
       if(!val) return;
       zone.items.push(val);
-      state[zoneId] = zone.items.map(name=>
-        DATA_ITEMS[name] ? {value:''} : {status:null, note:'', extra:{}}
-      );
+      rebuildZoneState();
       renderAdminItemsTab();
+      await persistZoneItems(document.getElementById('zoneItemsSaveStatus'));
     });
     input.addEventListener('keydown', e=>{ if(e.key==='Enter') addBtn.click(); });
     adminBody.appendChild(card);
   });
 }
 
-function renderAdminHistoryTab(){
+function renderAdminHistoryTab(filterEstado){
   adminBody.innerHTML = '';
-  renderHistoryList(adminBody, true);
+  if(filterEstado){
+    const bar = document.createElement('div');
+    bar.className = 'risk-empty';
+    bar.style.cssText = 'display:flex; justify-content:space-between; align-items:center;';
+    const label = {pendiente:'Pendientes', aprobado:'Aprobados', rechazado:'Rechazados'}[filterEstado] || filterEstado;
+    bar.innerHTML = `<span>Mostrando: <b style="color:var(--text);">${label}</b></span>`;
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.textContent = 'Ver todos';
+    clearBtn.className = 'detail-back';
+    clearBtn.style.cssText = 'margin:0; padding:6px 12px;';
+    clearBtn.addEventListener('click', ()=> renderAdminHistoryTab());
+    bar.appendChild(clearBtn);
+    adminBody.appendChild(bar);
+  }
+  const listWrap = document.createElement('div');
+  adminBody.appendChild(listWrap);
+  renderHistoryList(listWrap, true, filterEstado);
 }
 
 // ============ SUPERVISOR: LISTA + DETALLE ============
@@ -2132,14 +2192,16 @@ function renderSupervisorList(){
 
 // Shared list renderer. `withActions` controls whether clicking opens the
 // Aprobar/Rechazar detail (supervisor) or a read-only detail (admin history).
-function renderHistoryList(container, withActions){
-  const sorted = [...submittedChecklists].sort((a,b)=>{
+// `filterEstado`, when set, restricts the list to that status.
+function renderHistoryList(container, withActions, filterEstado){
+  let sorted = [...submittedChecklists].sort((a,b)=>{
     if(a.estado==='pendiente' && b.estado!=='pendiente') return -1;
     if(b.estado==='pendiente' && a.estado!=='pendiente') return 1;
     return b.id - a.id;
   });
+  if(filterEstado) sorted = sorted.filter(r=>r.estado===filterEstado);
   if(sorted.length===0){
-    container.innerHTML = '<div class="risk-empty">Sin checklists enviados aún</div>';
+    container.innerHTML = '<div class="risk-empty">Sin checklists' + (filterEstado ? ' en este estado' : ' enviados aún') + '</div>';
     return;
   }
   sorted.forEach(item=>{
@@ -2515,6 +2577,9 @@ function renderAdminDashboardTab(){
   const total = submittedChecklists.length;
   const withNovedad = submittedChecklists.filter(r=>r.novedades && r.novedades.length>0).length;
   const pct = total ? Math.round(withNovedad/total*100) : 0;
+  const pendCount = submittedChecklists.filter(r=>r.estado==='pendiente').length;
+  const okCount = submittedChecklists.filter(r=>r.estado==='aprobado').length;
+  const rejCount = submittedChecklists.filter(r=>r.estado==='rechazado').length;
 
   const counts = {};
   submittedChecklists.forEach(r=>{ counts[r.patente] = (counts[r.patente]||0) + (r.novedades?r.novedades.length:0); });
@@ -2530,6 +2595,31 @@ function renderAdminDashboardTab(){
     <div class="zone-admin-item"><span>Camioneta con más fallas</span><span style="font-family:'IBM Plex Mono',monospace;">${topVehicle}${topCount?' ('+topCount+')':''}</span></div>
   `;
   adminBody.appendChild(statsCard);
+
+  const statusTitle = document.createElement('div');
+  statusTitle.className = 'doc-section-title';
+  statusTitle.textContent = 'Por estado — toca para ver el detalle';
+  adminBody.appendChild(statusTitle);
+  const statusCard = document.createElement('div');
+  statusCard.className = 'zone-admin-card';
+  const statusRows = [
+    { key:'pendiente', label:'Pendientes', count:pendCount, color:'var(--amber-matte)' },
+    { key:'aprobado', label:'Aprobados', count:okCount, color:'var(--green-matte)' },
+    { key:'rechazado', label:'Rechazados', count:rejCount, color:'var(--red-matte)' },
+  ];
+  statusRows.forEach((s, idx)=>{
+    const row = document.createElement('div');
+    row.className = 'zone-admin-item';
+    if(idx===0) row.style.borderTop = 'none';
+    row.style.cursor = 'pointer';
+    row.innerHTML = `<span>${s.label}</span><span style="font-family:'IBM Plex Mono',monospace; color:${s.color}; font-weight:700;">${s.count} →</span>`;
+    row.addEventListener('click', ()=>{
+      setActiveAdminTab(tabHistoryBtn);
+      renderAdminHistoryTab(s.key);
+    });
+    statusCard.appendChild(row);
+  });
+  adminBody.appendChild(statusCard);
 
   const expTitle = document.createElement('div');
   expTitle.className = 'doc-section-title';
