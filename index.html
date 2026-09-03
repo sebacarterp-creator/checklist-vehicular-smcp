@@ -1589,6 +1589,19 @@ const EXTRA_FIELDS = {
   ]
 };
 
+// Ítems de zona que también son "documentos de camioneta" gestionados por el
+// Administrador (Extintor, Revisión técnica, Permiso de circulación, Control
+// de torque). Si el admin ya cargó esos datos, se prellenan aquí para que el
+// conductor solo tenga que verificarlos en vez de volver a escribirlos.
+function getVehicleMasterValue(itemName, fieldKey){
+  const plateEl = document.getElementById('plateSelect');
+  const plate = plateEl ? plateEl.value : null;
+  if(!plate || typeof VEHICLES==='undefined') return '';
+  const vehicle = VEHICLES.find(v=>v.plate===plate);
+  const doc = vehicle && vehicle.docs && vehicle.docs[itemName];
+  return (doc && doc.extra && doc.extra[fieldKey]) || '';
+}
+
 const DATA_ITEMS = {
   'KM actual de camioneta': {key:'valor', label:'KM actual', placeholder:''},
   'KM de próxima mantención': {key:'valor', label:'KM próxima mantención', placeholder:''}
@@ -1701,6 +1714,17 @@ function renderSheet(zoneId){
     }
 
     const extraFields = EXTRA_FIELDS[name];
+    // si es un ítem que también es documento de camioneta (Extintor, etc.) y el
+    // conductor todavía no lo ha llenado en este checklist, se prellena con lo
+    // que ya cargó el Administrador — el conductor puede corregirlo si cambió
+    if(extraFields && VEHICLE_DOC_NAMES.includes(name)){
+      extraFields.forEach(f=>{
+        if(!entry.extra[f.key]){
+          const masterVal = getVehicleMasterValue(name, f.key);
+          if(masterVal) entry.extra[f.key] = masterVal;
+        }
+      });
+    }
     item.className='item';
     item.innerHTML = `
       <div class="item-name">${name}</div>
@@ -2224,7 +2248,7 @@ function renderHistoryDetail(container, item, withActions){
   back.className = 'detail-back';
   back.textContent = '← Volver a la lista';
   back.addEventListener('click', ()=>{
-    if(withActions) renderSupervisorList(); else renderAdminHistoryTab();
+    if(currentUser.role==='admin') renderAdminHistoryTab(); else renderSupervisorList();
   });
   container.appendChild(back);
 
@@ -2323,6 +2347,23 @@ async function recordChecklistSubmission(hasNovedades, notes){
     docsSnapshot.push({ label:item.label, fileName:e.fileName, previewUrl:url, date:e.date, hasDate:item.hasDate });
   }
 
+  // suma los documentos de la CAMIONETA cargados por el Administrador
+  // (Extintor, Revisión técnica, Permiso de circulación, Control de torque)
+  // para que aparezcan junto a los del conductor, sin que este tenga que subirlos de nuevo
+  const vehicleForDocs = VEHICLES.find(v=>v.plate===plate);
+  if(vehicleForDocs && vehicleForDocs.docs){
+    VEHICLE_DOC_NAMES.forEach(name=>{
+      const entry = vehicleForDocs.docs[name];
+      if(!entry || !entry.previewUrl) return;
+      const dateField = (EXTRA_FIELDS[name]||[]).find(f=>f.type==='date');
+      const dateValue = dateField && entry.extra ? entry.extra[dateField.key] : '';
+      docsSnapshot.push({
+        label: name, fileName: entry.fileName, previewUrl: entry.previewUrl,
+        date: dateValue||'', hasDate: !!dateField, fromVehicle: true
+      });
+    });
+  }
+
   const risksSnapshot = addedRisks.map(r=>{
     const cat = RISKS[r.catKey];
     const opt = cat.options.find(o=>o.key===r.optKey);
@@ -2378,6 +2419,7 @@ function collectExpirations(){
   // documentos del CONDUCTOR (licencias) — asociados a su nombre, no a la camioneta
   submittedChecklists.forEach(rec=>{
     (rec.docsSnapshot||[]).forEach(d=>{
+      if(d.fromVehicle) return; // ya se cuenta más abajo como documento de la camioneta
       if(d.hasDate && d.date){
         const key = 'conductor|'+rec.conductor+'|'+d.label;
         if(!map[key] || rec.id > map[key].checklistId){
@@ -2702,29 +2744,42 @@ function generatePDF(record){
   }
 
   // ---- documentación adjunta ----
-  const docCount = record.docsSnapshot.length || 1;
-  const docsW = (W-2*M-(docCount-1)*10)/docCount;
-  ensureSpace(24 + docsW*0.75 + 20);
-  doc.setFont('helvetica','bold'); doc.setFontSize(10.5); doc.setTextColor(0,0,0);
-  doc.text('Documentación adjunta', M, y);
-  y += 10;
-  let dx = M;
-  record.docsSnapshot.forEach(d=>{
-    doc.setFillColor(...CHIP);
-    doc.roundedRect(dx, y, docsW, docsW*0.75, 5, 5, 'F');
-    if(d.previewUrl){
-      try{ doc.addImage(d.previewUrl, dx+2, y+2, docsW-4, docsW*0.75-4); }catch(e){}
-    }
-    doc.setFont('helvetica','bold'); doc.setFontSize(6.5); doc.setTextColor(0,0,0);
-    const nameLines = doc.splitTextToSize(d.label, docsW);
-    doc.text(nameLines, dx+docsW/2, y+docsW*0.75+9, {align:'center'});
-    if(d.hasDate && d.date){
-      doc.setFont('helvetica','normal'); doc.setFontSize(6); doc.setTextColor(...GRAYTXT);
-      doc.text('Vence: '+d.date, dx+docsW/2, y+docsW*0.75+18, {align:'center'});
-    }
-    dx += docsW + 10;
-  });
-  y += docsW*0.75 + 32;
+  // se separan en dos filas: documentos del conductor arriba, documentos de
+  // la camioneta (cargados por el Administrador) abajo — así cada miniatura
+  // aprovecha mejor el ancho de la hoja en vez de achicarse todas juntas
+  const driverDocs = record.docsSnapshot.filter(d=>!d.fromVehicle);
+  const vehicleDocs = record.docsSnapshot.filter(d=>d.fromVehicle);
+
+  function drawDocsRow(docs, label){
+    if(docs.length===0) return;
+    const count = docs.length;
+    const w = (W-2*M-(count-1)*10)/count;
+    ensureSpace(14 + w*0.75 + 20);
+    doc.setFont('helvetica','bold'); doc.setFontSize(10.5); doc.setTextColor(0,0,0);
+    doc.text(label, M, y);
+    y += 10;
+    let dx = M;
+    docs.forEach(d=>{
+      doc.setFillColor(...CHIP);
+      doc.roundedRect(dx, y, w, w*0.75, 5, 5, 'F');
+      if(d.previewUrl){
+        try{ doc.addImage(d.previewUrl, dx+2, y+2, w-4, w*0.75-4); }catch(e){}
+      }
+      doc.setFont('helvetica','bold'); doc.setFontSize(6.5); doc.setTextColor(0,0,0);
+      const nameLines = doc.splitTextToSize(d.label, w);
+      doc.text(nameLines, dx+w/2, y+w*0.75+9, {align:'center'});
+      if(d.hasDate && d.date){
+        doc.setFont('helvetica','normal'); doc.setFontSize(6); doc.setTextColor(...GRAYTXT);
+        doc.text('Vence: '+d.date, dx+w/2, y+w*0.75+18, {align:'center'});
+      }
+      dx += w + 10;
+    });
+    y += w*0.75 + 26;
+  }
+
+  drawDocsRow(driverDocs, 'Documentación del conductor');
+  drawDocsRow(vehicleDocs, 'Documentación de la camioneta');
+  y += 6;
 
   // ---- signatures ----
   ensureSpace(50);
