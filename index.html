@@ -1171,7 +1171,7 @@ function renderDocsScreen(){
       </div>
       <div class="doc-preview">
         <img src="${entry.previewUrl||''}" alt="">
-        <div class="doc-filename">${entry.fileName||''}</div>
+        <div class="doc-filename">${entry.fileName||''}${entry.fileSize ? ' · '+(entry.fileSize/1024).toFixed(0)+' KB' : ''}</div>
         <button type="button" class="doc-remove">Quitar</button>
       </div>
       ${item.hasDate ? `
@@ -1189,17 +1189,23 @@ function renderDocsScreen(){
     const removeBtn = card.querySelector('.doc-remove');
     cameraBtn.addEventListener('click', ()=> cameraInput.click());
     galleryBtn.addEventListener('click', ()=> galleryInput.click());
-    const handleDocFile = (fileInput)=>{
+    const handleDocFile = async (fileInput)=>{
       const file = fileInput.files[0];
       if(!file) return;
-      const reader = new FileReader();
-      reader.onload = ()=>{
-        entry.fileName = file.name;
-        entry.previewUrl = reader.result;
-        entry.file = file;
+      cameraBtn.disabled = true; galleryBtn.disabled = true;
+      const prevCameraTxt = cameraBtn.textContent, prevGalleryTxt = galleryBtn.textContent;
+      cameraBtn.textContent = 'Procesando…'; galleryBtn.textContent = 'Procesando…';
+      try{
+        const { file: compFile, dataUrl } = await compressPhoto(file);
+        entry.fileName = compFile.name;
+        entry.fileSize = compFile.size;
+        entry.previewUrl = dataUrl;
+        entry.file = compFile;
         updateDocsScreen();
-      };
-      reader.readAsDataURL(file);
+      } finally {
+        cameraBtn.disabled = false; galleryBtn.disabled = false;
+        cameraBtn.textContent = prevCameraTxt; galleryBtn.textContent = prevGalleryTxt;
+      }
     };
     cameraInput.addEventListener('change', ()=> handleDocFile(cameraInput));
     galleryInput.addEventListener('change', ()=> handleDocFile(galleryInput));
@@ -2353,7 +2359,17 @@ function renderHistoryDetail(container, item, withActions){
   pdfBtn.className = 'submit-btn ready-ok';
   pdfBtn.style.marginBottom = '10px';
   pdfBtn.textContent = '⬇ Descargar PDF';
-  pdfBtn.addEventListener('click', ()=> generatePDF(item));
+  pdfBtn.addEventListener('click', async ()=>{
+    pdfBtn.disabled = true;
+    const originalText = pdfBtn.textContent;
+    pdfBtn.textContent = 'Generando PDF…';
+    try{
+      await generatePDF(item);
+    } finally {
+      pdfBtn.disabled = false;
+      pdfBtn.textContent = originalText;
+    }
+  });
   container.appendChild(pdfBtn);
 
   if(withActions && item.estado==='pendiente'){
@@ -2462,12 +2478,67 @@ async function recordChecklistSubmission(hasNovedades, notes){
 }
 
 // ============ GENERACIÓN DE PDF ============
+// Redimensiona y comprime una foto (de cámara o galería) usando un canvas,
+// ANTES de guardarla o subirla. Las fotos de cámara modernas pueden pesar
+// 8-15 MB a resolución completa — procesarlas así de grandes es lo que
+// congelaba la app varios segundos justo después de tomar la foto, y
+// además hacía más lenta la subida y la generación del PDF más adelante.
+function compressPhoto(file, maxDim=1600, quality=0.72){
+  return new Promise((resolve)=>{
+    const reader = new FileReader();
+    reader.onload = ()=>{
+      const img = new Image();
+      img.onload = ()=>{
+        let { width, height } = img;
+        if(width > maxDim || height > maxDim){
+          if(width > height){ height = Math.round(height * maxDim/width); width = maxDim; }
+          else { width = Math.round(width * maxDim/height); height = maxDim; }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        canvas.toBlob(blob=>{
+          if(!blob){ resolve({ file, dataUrl: reader.result }); return; } // fallback: usa el original
+          const compressedFile = new File([blob], (file.name||'foto').replace(/\.\w+$/, '')+'.jpg', {type:'image/jpeg'});
+          resolve({ file: compressedFile, dataUrl });
+        }, 'image/jpeg', quality);
+      };
+      img.onerror = ()=> resolve({ file, dataUrl: reader.result }); // fallback: usa el original sin comprimir
+      img.src = reader.result;
+    };
+    reader.onerror = ()=> resolve({ file, dataUrl: null });
+    reader.readAsDataURL(file);
+  });
+}
+
 function imgToPngDataUrl(imgEl){
   const canvas = document.createElement('canvas');
   canvas.width = imgEl.naturalWidth;
   canvas.height = imgEl.naturalHeight;
   canvas.getContext('2d').drawImage(imgEl, 0, 0);
   return canvas.toDataURL('image/png');
+}
+
+// Descarga una imagen remota (ej. foto en Supabase Storage) y la convierte
+// a data URL en base64, de forma asíncrona (sin bloquear la app). Se usa
+// para precargar las fotos de documentos ANTES de armar el PDF, porque
+// jsPDF 2.5.1 hace una petición SÍNCRONA (bloqueante) si se le pasa una
+// URL remota directamente a doc.addImage — eso era lo que congelaba la
+// app varios segundos al generar/descargar el PDF.
+function urlToDataUrl(url){
+  return new Promise(resolve=>{
+    if(!url){ resolve(null); return; }
+    fetch(url)
+      .then(res=>res.blob())
+      .then(blob=>{
+        const reader = new FileReader();
+        reader.onload = ()=> resolve(reader.result);
+        reader.onerror = ()=> resolve(null);
+        reader.readAsDataURL(blob);
+      })
+      .catch(()=> resolve(null));
+  });
 }
 
 const ZONE_ANCHOR_FRACTIONS = {
@@ -2722,11 +2793,20 @@ function updateMenuBadges(){
   });
 }
 
-function generatePDF(record){
+async function generatePDF(record){
   record.zonesSnapshot = record.zonesSnapshot || {};
   record.driverSnapshot = record.driverSnapshot || [];
   record.docsSnapshot = record.docsSnapshot || [];
   record.risksSnapshot = record.risksSnapshot || [];
+
+  // precarga en paralelo todas las fotos de documentos (conductor + camioneta)
+  // como base64, para que addImage no tenga que ir a buscarlas una por una
+  // de forma bloqueante mientras se arma el PDF
+  const preloadedDocImages = new Map();
+  await Promise.all(record.docsSnapshot.map(async d=>{
+    preloadedDocImages.set(d, await urlToDataUrl(d.previewUrl));
+  }));
+
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit:'pt', format:'letter' });
   const W = doc.internal.pageSize.getWidth();
@@ -2920,8 +3000,9 @@ function generatePDF(record){
     docs.forEach(d=>{
       doc.setFillColor(...CHIP);
       doc.roundedRect(dx, y, w, w*0.75, 5, 5, 'F');
-      if(d.previewUrl){
-        try{ doc.addImage(d.previewUrl, dx+2, y+2, w-4, w*0.75-4); }catch(e){}
+      const dataUrl = preloadedDocImages.get(d);
+      if(dataUrl){
+        try{ doc.addImage(dataUrl, dx+2, y+2, w-4, w*0.75-4); }catch(e){}
       }
       doc.setFont('helvetica','bold'); doc.setFontSize(6.5); doc.setTextColor(0,0,0);
       const nameLines = doc.splitTextToSize(d.label, w);
@@ -2959,9 +3040,19 @@ function generatePDF(record){
   doc.save(`checklist-${record.patente}-${record.id}.pdf`);
 }
 
-document.getElementById('downloadPdfBtn').addEventListener('click', ()=>{
+document.getElementById('downloadPdfBtn').addEventListener('click', async ()=>{
   const record = submittedChecklists.find(r=>r.id===lastSubmittedId);
-  if(record) generatePDF(record);
+  if(!record) return;
+  const btn = document.getElementById('downloadPdfBtn');
+  btn.disabled = true;
+  const originalText = btn.textContent;
+  btn.textContent = 'Generando PDF…';
+  try{
+    await generatePDF(record);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalText;
+  }
 });
 
 // ============ TEMA CLARO / OSCURO ============
@@ -3255,7 +3346,7 @@ function renderVehicleDocs(vehicle){
       </div>
       <div class="doc-preview">
         <img src="${entry.previewUrl||''}" alt="">
-        <div class="doc-filename">${entry.fileName||''}</div>
+        <div class="doc-filename">${entry.fileName||''}${entry.fileSize ? ' · '+(entry.fileSize/1024).toFixed(0)+' KB' : ''}</div>
         <button type="button" class="doc-remove">Quitar</button>
       </div>
       ${fields.map(f=>`
@@ -3281,17 +3372,23 @@ function renderVehicleDocs(vehicle){
     const removeBtn = card.querySelector('.doc-remove');
     cameraBtn.addEventListener('click', ()=> cameraInput.click());
     galleryBtn.addEventListener('click', ()=> galleryInput.click());
-    const handleVehicleDocFile = (fileInput)=>{
+    const handleVehicleDocFile = async (fileInput)=>{
       const file = fileInput.files[0];
       if(!file) return;
-      const reader = new FileReader();
-      reader.onload = ()=>{
-        entry.fileName = file.name;
-        entry.previewUrl = reader.result;
-        entry.file = file;
+      cameraBtn.disabled = true; galleryBtn.disabled = true;
+      const prevCameraTxt = cameraBtn.textContent, prevGalleryTxt = galleryBtn.textContent;
+      cameraBtn.textContent = 'Procesando…'; galleryBtn.textContent = 'Procesando…';
+      try{
+        const { file: compFile, dataUrl } = await compressPhoto(file);
+        entry.fileName = compFile.name;
+        entry.fileSize = compFile.size;
+        entry.previewUrl = dataUrl;
+        entry.file = compFile;
         renderVehicleDocs(vehicle);
-      };
-      reader.readAsDataURL(file);
+      } finally {
+        cameraBtn.disabled = false; galleryBtn.disabled = false;
+        cameraBtn.textContent = prevCameraTxt; galleryBtn.textContent = prevGalleryTxt;
+      }
     };
     cameraInput.addEventListener('change', ()=> handleVehicleDocFile(cameraInput));
     galleryInput.addEventListener('change', ()=> handleVehicleDocFile(galleryInput));
