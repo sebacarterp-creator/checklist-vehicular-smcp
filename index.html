@@ -755,6 +755,36 @@
     font-size:13px; cursor:pointer;
   }
 
+  /* ---------- CHECKLIST RÁPIDO ---------- */
+  .quick-btn{
+    width:100%; padding:12px; border-radius:10px; margin-bottom:6px;
+    background:rgba(75,191,140,0.08); border:1.5px solid var(--green-matte); color:var(--green-matte);
+    font-family:'Space Grotesk', sans-serif; font-size:13.5px; font-weight:600; cursor:pointer;
+  }
+  .quick-hint{ font-size:11.5px; color:var(--text-faint); margin:0 0 14px; line-height:1.4; text-align:center; }
+  .master-info{
+    font-size:12px; color:var(--text-dim); margin:-4px 0 10px; line-height:1.4;
+    display:flex; justify-content:space-between; align-items:center; gap:10px;
+  }
+  .master-info.expired{ color:var(--red-matte); }
+  .link-btn{
+    background:none; border:none; color:var(--teal); font-family:inherit; font-size:12px;
+    cursor:pointer; padding:0; text-decoration:underline; white-space:nowrap;
+  }
+  .carried-note{ font-size:11.5px; color:var(--amber-matte); margin:-4px 0 10px; line-height:1.4; }
+  .reused-doc{ display:flex; gap:12px; align-items:center; margin-bottom:10px; }
+  .reused-doc img{ width:56px; height:56px; object-fit:cover; border-radius:8px; border:1px solid var(--line); flex-shrink:0; }
+  .reused-doc .txt{ flex:1; font-size:12.5px; color:var(--text-dim); line-height:1.5; }
+  .reused-doc .txt b{ color:var(--green-matte); }
+  .reused-doc .txt.expired b{ color:var(--red-matte); }
+  .app-toast{
+    position:fixed; left:50%; bottom:calc(96px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+    background:var(--bg-elev-2); color:var(--text); border:1px solid var(--line);
+    padding:10px 16px; border-radius:10px; font-size:13px; z-index:60; max-width:88%; text-align:center;
+    opacity:0; transition:opacity .3s; pointer-events:none;
+  }
+  .app-toast.show{ opacity:1; }
+
   /* ---------- SAFE AREAS (barra de estado / barra de navegación Android) ---------- */
   #app, #adminScreen, #supervisorScreen, #driverScreen, #driverDocsScreen{
     box-sizing:border-box;
@@ -1077,7 +1107,7 @@ async function sbFetchChecklists(){
   const { data, error } = await sb.from('checklists').select('*').order('id', { ascending:false });
   if(error){ console.error(error); return []; }
   return data.map(r=>({
-    id:r.id, folio:r.folio, patente:r.vehicle_plate, conductor:r.conductor_name,
+    id:r.id, folio:r.folio, patente:r.vehicle_plate, conductor:r.conductor_name, conductorId:r.conductor_id,
     fecha:new Date(r.created_at).toLocaleString('es-CL',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}),
     estado:r.estado, novedades:r.novedades||[],
     zonesSnapshot:r.zones_snapshot||{}, driverSnapshot:r.driver_snapshot||[],
@@ -1182,6 +1212,28 @@ function renderDocsScreen(){
     const entry = docState[idx];
     const hasFile = !!entry.fileName;
     const card = document.createElement('div');
+    if(entry.reusedUrl && !entry.file){
+      // licencia ya registrada en un checklist anterior: no se pide foto de nuevo
+      const expired = isDatePast(entry.date);
+      card.className = 'ccp-card doc-card has-file';
+      card.innerHTML = `
+        <div class="ccp-title">${item.label}</div>
+        <div class="reused-doc">
+          <img src="${entry.previewUrl||''}" alt="">
+          <div class="txt ${expired?'expired':''}">
+            <b>${expired ? 'Vencida' : '✓ Vigente'}</b> hasta ${fmtDateCL(entry.date)}<br>
+            Registrada en tu checklist del ${(entry.reusedFrom||'').split(',')[0].split(' ')[0]}
+          </div>
+        </div>
+        <button type="button" class="link-btn doc-update">Actualizar ${item.label.toLowerCase()}</button>
+      `;
+      card.querySelector('.doc-update').addEventListener('click', ()=>{
+        docState[idx] = { fileName:null, previewUrl:null, date:'' };
+        updateDocsScreen();
+      });
+      docsBody.appendChild(card);
+      return;
+    }
     card.className = 'ccp-card doc-card' + (hasFile ? ' has-file' : '');
     card.innerHTML = `
       <div class="ccp-title">${item.label}</div>
@@ -1221,6 +1273,8 @@ function renderDocsScreen(){
         entry.fileSize = compFile.size;
         entry.previewUrl = dataUrl;
         entry.file = compFile;
+        entry.reusedUrl = null;
+        startBackgroundUpload(entry);
         updateDocsScreen();
       } finally {
         cameraBtn.disabled = false; galleryBtn.disabled = false;
@@ -1232,6 +1286,9 @@ function renderDocsScreen(){
     removeBtn.addEventListener('click', ()=>{
       entry.fileName = null;
       entry.previewUrl = null;
+      entry.file = null;
+      entry.uploadedUrl = null;
+      entry.uploadPromise = null;
       updateDocsScreen();
     });
     if(item.hasDate){
@@ -1283,6 +1340,7 @@ function updateDocsScreen(){
     docsContinueBtn.disabled = false;
     docsContinueBtn.textContent = 'Siguiente';
   }
+  if(typeof scheduleDraftSave==='function') scheduleDraftSave();
 }
 
 docsContinueBtn.addEventListener('click', ()=>{
@@ -1434,6 +1492,21 @@ const riskSheetBody = document.getElementById('riskSheetBody');
 
 function renderDriverScreen(){
   driverBody.innerHTML = '';
+  if(driverState.some(e=>e.value===null)){
+    const allYes = document.createElement('button');
+    allYes.type = 'button';
+    allYes.className = 'quick-btn';
+    allYes.textContent = `✓ Respondo SÍ a los ${CCP_ITEMS.length} controles`;
+    allYes.addEventListener('click', ()=>{
+      driverState.forEach(e=>{ if(e.value===null) e.value = 'si'; });
+      updateDriverScreen();
+    });
+    const hint = document.createElement('div');
+    hint.className = 'quick-hint';
+    hint.textContent = 'Lee cada control. Si alguno no se cumple, márcalo NO: la actividad se detiene.';
+    driverBody.appendChild(allYes);
+    driverBody.appendChild(hint);
+  }
   CCP_ITEMS.forEach((item, idx)=>{
     const entry = driverState[idx];
     const card = document.createElement('div');
@@ -1575,6 +1648,7 @@ function updateDriverScreen(){
     driverContinueBtn.disabled = false;
     driverContinueBtn.textContent = 'Enviar checklist';
   }
+  if(typeof scheduleDraftSave==='function') scheduleDraftSave();
 }
 
 driverContinueBtn.addEventListener('click', async ()=>{
@@ -1727,6 +1801,7 @@ function updateHotspots(){
     submitBtn.disabled = false;
     submitBtn.textContent = 'Siguiente';
   }
+  if(typeof scheduleDraftSave==='function') scheduleDraftSave();
 }
 
 function renderSheet(zoneId){
@@ -1734,7 +1809,31 @@ function renderSheet(zoneId){
   const zone = ZONES[zoneId];
   sheetTag.textContent = 'ZONA · ' + zoneId.toUpperCase();
   sheetTitle.textContent = zone.title;
+  const keepScroll = sheetBody.scrollTop;
   sheetBody.innerHTML = '';
+
+  // botón "Todo OK": marca como OK solo los ítems que siguen pendientes
+  const hasPendingStatus = zone.items.some((name, idx)=> !DATA_ITEMS[name] && state[zoneId][idx].status===null);
+  if(hasPendingStatus){
+    const allOk = document.createElement('button');
+    allOk.type = 'button';
+    allOk.className = 'quick-btn';
+    allOk.textContent = '✓ Todo OK en esta zona';
+    allOk.addEventListener('click', ()=>{
+      zone.items.forEach((name, idx)=>{
+        const e = state[zoneId][idx];
+        if(DATA_ITEMS[name] || e.status!==null) return;
+        e.status = 'ok';
+      });
+      renderSheet(zoneId);
+      updateHotspots();
+    });
+    const hint = document.createElement('div');
+    hint.className = 'quick-hint';
+    hint.textContent = 'Marca OK los ítems pendientes. Después cambia solo los que tengan novedad.';
+    sheetBody.appendChild(allOk);
+    sheetBody.appendChild(hint);
+  }
 
   zone.items.forEach((name, idx)=>{
     const entry = state[zoneId][idx];
@@ -1756,6 +1855,7 @@ function renderSheet(zoneId){
         checkSaveEnabled();
         updateHotspots();
       });
+
       sheetBody.appendChild(item);
       return;
     }
@@ -1772,9 +1872,25 @@ function renderSheet(zoneId){
         }
       });
     }
+    // datos ya cargados por el Administrador: se muestran resumidos, sin pedirlos de nuevo
+    const masterVals = (extraFields && VEHICLE_DOC_NAMES.includes(name))
+      ? extraFields.map(f=>getVehicleMasterValue(name, f.key)) : null;
+    const useMaster = !!(masterVals && masterVals.every(v=>v) && !entry.editExtra
+      && extraFields.every((f,i)=> entry.extra[f.key]===masterVals[i]));
+    let masterHtml = '';
+    if(useMaster){
+      const expiredField = extraFields.find((f,i)=> f.type==='date' && isDatePast(masterVals[i]));
+      const parts = extraFields.map((f,i)=> f.type==='date'
+        ? `${isDatePast(masterVals[i]) ? 'VENCIDO el' : (f.key==='proximo' ? 'Próximo' : 'Vence')} ${fmtDateCL(masterVals[i])}`
+        : `${f.label.replace('Color de argolla','Argolla')}: ${masterVals[i]}`);
+      masterHtml = `<div class="master-info ${expiredField?'expired':''}"><span>${parts.join(' · ')}</span><button type="button" class="link-btn edit-master">Corregir</button></div>`;
+    }
+    const carriedHtml = (entry.carried && entry.status==='fail')
+      ? `<div class="carried-note">⚠ Novedad reportada en el checklist anterior (${fmtDateCL(entry.carried.date)}). Si ya fue resuelta, marca OK.</div>` : '';
     item.className='item';
     item.innerHTML = `
       <div class="item-name">${name}</div>
+      ${masterHtml}${carriedHtml}
       <div class="seg">
         <button data-val="ok" class="${entry.status==='ok'?'sel-ok':''}">OK</button>
         <button data-val="fail" class="${entry.status==='fail'?'sel-fail':''}">NOVEDAD</button>
@@ -1783,7 +1899,7 @@ function renderSheet(zoneId){
       <div class="note-wrap ${entry.status==='fail'?'show':''}">
         <textarea placeholder="Describe la novedad…">${entry.note||''}</textarea>
       </div>
-      ${extraFields ? `
+      ${(extraFields && !useMaster) ? `
       <div class="date-wrap ${entry.status==='ok'?'show':''}">
         ${extraFields.map(f=>`
           <div class="date-field">
@@ -1816,8 +1932,17 @@ function renderSheet(zoneId){
         updateHotspots();
       });
     });
-    textarea.addEventListener('input', ()=>{ entry.note = textarea.value; });
-    if(extraFields){
+    textarea.addEventListener('input', ()=>{ entry.note = textarea.value; scheduleDraftSave(); });
+    const editMaster = item.querySelector('.edit-master');
+    if(editMaster){
+      editMaster.addEventListener('click', ()=>{
+        entry.editExtra = true;
+        if(entry.status===null) entry.status = 'ok';
+        renderSheet(zoneId);
+        updateHotspots();
+      });
+    }
+    if(extraFields && !useMaster){
       item.querySelectorAll('.date-wrap input, .date-wrap select').forEach(inp=>{
         inp.addEventListener('input', ()=>{
           entry.extra[inp.dataset.key] = inp.value;
@@ -1833,6 +1958,7 @@ function renderSheet(zoneId){
     sheetBody.appendChild(item);
   });
 
+  sheetBody.scrollTop = keepScroll;
   checkSaveEnabled();
 }
 
@@ -1928,7 +2054,12 @@ async function showFinalConfirm(){
   const notes = collectNovedadNotes();
 
   if(typeof recordChecklistSubmission === 'function'){
-    await recordChecklistSubmission(novedadZones.length>0, notes);
+    const sent = await recordChecklistSubmission(novedadZones.length>0, notes);
+    if(!sent){
+      // no se envió: el conductor sigue en la misma pantalla, con todo lo que ya llenó
+      updateDriverScreen();
+      return;
+    }
   }
 
   confirmIcon.style.background='rgba(196,140,58,0.15)';
@@ -1959,10 +2090,10 @@ submitBtn.addEventListener('click', ()=>{
 });
 
 document.getElementById('resetBtn').addEventListener('click', ()=>{
-  Object.keys(ZONES).forEach(id=>{
-    state[id] = ZONES[id].items.map(()=>({status:null, note:''}));
-  });
+  resetChecklistState();
+  prefillLicencesFromHistory();
   updateHotspots();
+  loadCarriedNovedades();
   confirmEl.classList.remove('show');
   document.getElementById('driverScreen').style.display = 'none';
   document.getElementById('driverDocsScreen').style.display = 'none';
@@ -2079,8 +2210,22 @@ async function doLogin(){
     });
   }
   rebuildZoneState();
+  resetChecklistState();
+  renderPlateSelect();
 
-  if(currentUser.role==='admin'){
+  const restoredScreen = restoreDraft();
+  if(!restoredScreen){
+    prefillLicencesFromHistory();
+    loadCarriedNovedades();
+  }
+  updateHotspots();
+
+  if(restoredScreen){
+    document.getElementById(restoredScreen).style.display = 'flex';
+    if(restoredScreen==='driverDocsScreen') updateDocsScreen();
+    if(restoredScreen==='driverScreen') updateDriverScreen();
+    showToast('Recuperamos tu checklist en curso');
+  } else if(currentUser.role==='admin'){
     adminScreen.style.display = 'flex';
     renderAdminDashboardTab();
   } else if(currentUser.role==='supervisor'){
@@ -2088,7 +2233,6 @@ async function doLogin(){
     renderSupervisorList();
   } else {
     document.getElementById('app').style.display = 'flex';
-    renderPlateSelect();
   }
   updateMenuBadges();
 }
@@ -2444,7 +2588,11 @@ async function recordChecklistSubmission(hasNovedades, notes){
   for(let idx=0; idx<DOC_ITEMS.length; idx++){
     const item = DOC_ITEMS[idx];
     const e = docState[idx];
-    const url = await sbUploadPhoto(e.file, `conductor/${currentUser.username}`);
+    const url = await resolveDocUrl(e);
+    if(!url){
+      alert(`No se pudo subir la foto de "${item.label}". Revisa tu conexión e intenta enviar de nuevo.`);
+      return false;
+    }
     docsSnapshot.push({ label:item.label, fileName:e.fileName, previewUrl:url, date:e.date, hasDate:item.hasDate });
   }
 
@@ -2485,16 +2633,18 @@ async function recordChecklistSubmission(hasNovedades, notes){
 
   if(error){
     alert('No se pudo enviar el checklist: ' + error.message);
-    return;
+    return false;
   }
 
   submittedChecklists.unshift({
-    id: data.id, patente: plate, conductor: currentUser.name,
+    id: data.id, patente: plate, conductor: currentUser.name, conductorId: currentUser.id,
     fecha: new Date(data.created_at).toLocaleString('es-CL',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}),
     estado: 'pendiente', novedades: notes || [],
     zonesSnapshot, driverSnapshot, docsSnapshot, risksSnapshot,
   });
   lastSubmittedId = data.id;
+  clearDraft();
+  return true;
 }
 
 // ============ GENERACIÓN DE PDF ============
@@ -3494,6 +3644,205 @@ themeToggleBtn.addEventListener('click', ()=>{
   currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
   applyTheme(currentTheme);
 });
+</script>
+
+
+<script>
+// ============================================================
+// CHECKLIST RÁPIDO — utilidades compartidas
+// ============================================================
+function fmtDateCL(iso){
+  if(!iso) return '';
+  const d = String(iso).slice(0,10).split('-');
+  return d.length===3 ? `${d[2]}-${d[1]}-${d[0]}` : iso;
+}
+function isDatePast(iso){
+  if(!iso) return false;
+  const today = new Date(); today.setHours(0,0,0,0);
+  return new Date(String(iso).slice(0,10)+'T00:00:00') < today;
+}
+let toastTimer = null;
+function showToast(msg){
+  let t = document.getElementById('appToast');
+  if(!t){ t = document.createElement('div'); t.id = 'appToast'; t.className = 'app-toast'; document.body.appendChild(t); }
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>t.classList.remove('show'), 3200);
+}
+
+// ---------- Reinicio completo del checklist (zonas, documentos, RF-10, riesgos) ----------
+function resetChecklistState(){
+  rebuildZoneState();
+  driverState.forEach(e=>{ e.value = null; });
+  addedRisks = [];
+  for(let i=0; i<docState.length; i++) docState[i] = { fileName:null, previewUrl:null, date:'' };
+}
+
+// ---------- (3) Licencias: se reutilizan las del último checklist del conductor ----------
+function prefillLicencesFromHistory(){
+  if(!currentUser) return;
+  const rec = submittedChecklists.find(r=> r.conductorId===currentUser.id
+    && (r.docsSnapshot||[]).some(d=>d.hasDate && d.previewUrl && !d.fromVehicle));
+  if(!rec) return;
+  DOC_ITEMS.forEach((item, idx)=>{
+    if(!item.hasDate) return;
+    const e = docState[idx];
+    if(e.fileName) return;
+    const d = rec.docsSnapshot.find(x=> x.label===item.label && !x.fromVehicle && x.previewUrl && x.date);
+    if(!d) return;
+    docState[idx] = { fileName: d.fileName || item.label, previewUrl: d.previewUrl, date: d.date,
+                      reusedUrl: d.previewUrl, reusedFrom: rec.fecha };
+  });
+}
+
+// ---------- (6) Fotos que se suben mientras el conductor sigue avanzando ----------
+function startBackgroundUpload(entry){
+  if(!entry.file || !currentUser) return;
+  entry.uploadedUrl = null;
+  const p = sbUploadPhoto(entry.file, `conductor/${currentUser.username}`);
+  entry.uploadPromise = p;
+  p.then(url=>{
+    if(entry.uploadPromise===p && url){ entry.uploadedUrl = url; scheduleDraftSave(); }
+  }).catch(()=>{});
+}
+function dataUrlToFile(dataUrl, name){
+  const [head, b64] = dataUrl.split(',');
+  const mime = (head.match(/data:([^;]+)/)||[])[1] || 'image/jpeg';
+  const bin = atob(b64); const arr = new Uint8Array(bin.length);
+  for(let i=0; i<bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new File([arr], name || 'foto.jpg', { type: mime });
+}
+async function resolveDocUrl(e){
+  if(e.reusedUrl && !e.file) return e.reusedUrl;
+  if(e.uploadedUrl) return e.uploadedUrl;
+  if(e.uploadPromise){
+    try{ const url = await e.uploadPromise; if(url) return url; }catch(_){}
+  }
+  let file = e.file;
+  if(!file && e.previewUrl && e.previewUrl.startsWith('data:')) file = dataUrlToFile(e.previewUrl, e.fileName);
+  if(!file) return null;
+  const url = await sbUploadPhoto(file, `conductor/${currentUser.username}`);
+  if(url){ e.uploadedUrl = url; }
+  return url;
+}
+
+// ---------- (4) Novedades que vienen del checklist anterior de la camioneta ----------
+let carriedLoadSeq = 0;
+async function loadCarriedNovedades(){
+  const plate = document.getElementById('plateSelect').value;
+  // quitar las novedades arrastradas de otra patente que el conductor no tocó
+  Object.keys(ZONES).forEach(zoneId=>{
+    state[zoneId].forEach(e=>{
+      if(e.carried && e.status==='fail' && e.note===e.carried.note){
+        e.status = null; e.note = ''; delete e.carried;
+      }
+    });
+  });
+  updateHotspots();
+  if(!plate) return;
+  const seq = ++carriedLoadSeq;
+  const { data, error } = await sb.rpc('last_vehicle_novedades', { p_plate: plate });
+  if(seq!==carriedLoadSeq) return;
+  if(error){ console.error('last_vehicle_novedades', error); return; }
+  if(!data || !data.items || !data.items.length) return;
+  let applied = 0;
+  data.items.forEach(it=>{
+    const zone = ZONES[it.zone];
+    if(!zone) return;
+    const idx = zone.items.indexOf(it.name);
+    if(idx<0 || DATA_ITEMS[it.name]) return;
+    const e = state[it.zone][idx];
+    if(e.status!==null) return;
+    e.status = 'fail';
+    e.note = it.note || '';
+    e.carried = { date: data.created_at, note: e.note };
+    applied++;
+  });
+  updateHotspots();
+  if(applied) showToast(`${applied} novedad${applied>1?'es':''} del checklist anterior ya marcada${applied>1?'s':''}`);
+}
+document.getElementById('plateSelect').addEventListener('change', ()=>{
+  loadCarriedNovedades();
+  if(typeof scheduleDraftSave==='function') scheduleDraftSave();
+});
+
+// ---------- (10) Guardado automático del avance ----------
+const DRAFT_MAX_AGE_MS = 16*60*60*1000;
+function draftKey(){ return currentUser ? 'wss-checklist-draft-' + currentUser.id : null; }
+function clearDraft(){
+  const k = draftKey(); if(!k) return;
+  try{ localStorage.removeItem(k); }catch(_){}
+}
+function currentChecklistScreen(){
+  for(const id of ['driverScreen','driverDocsScreen','app']){
+    const el = document.getElementById(id);
+    if(el && el.style.display==='flex') return id;
+  }
+  return null;
+}
+function checklistTouched(){
+  const zonesTouched = Object.keys(ZONES).some(z=> state[z].some(e=>
+    (e.status && !(e.carried && e.status==='fail' && e.note===e.carried.note)) || (e.value && e.value.trim())));
+  const docsTouched = docState.some(e=> e.fileName && !(e.reusedUrl && !e.file));
+  const rf10Touched = driverState.some(e=>e.value!==null) || addedRisks.length>0;
+  return zonesTouched || docsTouched || rf10Touched;
+}
+let draftTimer = null;
+function scheduleDraftSave(){
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraftNow, 400);
+}
+function saveDraftNow(){
+  const k = draftKey(); if(!k) return;
+  const screen = currentChecklistScreen();
+  if(!screen) return; // solo se guarda mientras se está haciendo el checklist
+  if(!checklistTouched()){ clearDraft(); return; }
+  const build = (withLocalPhotos)=>JSON.stringify({
+    v:1, ts:Date.now(), screen,
+    plate: document.getElementById('plateSelect').value,
+    zones: state,
+    docs: docState.map(e=>({
+      fileName:e.fileName, date:e.date||'', reusedUrl:e.reusedUrl||null, reusedFrom:e.reusedFrom||null,
+      uploadedUrl:e.uploadedUrl||null,
+      localPhoto: (withLocalPhotos && !e.uploadedUrl && !e.reusedUrl && e.previewUrl && e.previewUrl.startsWith('data:')) ? e.previewUrl : null,
+    })),
+    driver: driverState.map(e=>e.value),
+    risks: addedRisks, riskIdSeq,
+  });
+  try{ localStorage.setItem(k, build(true)); }
+  catch(_){ try{ localStorage.setItem(k, build(false)); }catch(__){} }
+}
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden') saveDraftNow(); });
+
+function restoreDraft(){
+  const k = draftKey(); if(!k) return null;
+  let d = null;
+  try{ d = JSON.parse(localStorage.getItem(k) || 'null'); }catch(_){ d = null; }
+  if(!d || d.v!==1) return null;
+  if(Date.now() - d.ts > DRAFT_MAX_AGE_MS){ clearDraft(); return null; }
+
+  const sel = document.getElementById('plateSelect');
+  if(d.plate && [...sel.options].some(o=>o.value===d.plate)) sel.value = d.plate;
+
+  Object.keys(ZONES).forEach(zoneId=>{
+    const saved = d.zones && d.zones[zoneId];
+    // si el Administrador cambió los ítems de la zona, esa zona parte de cero
+    if(Array.isArray(saved) && saved.length===state[zoneId].length) state[zoneId] = saved;
+  });
+  (d.docs||[]).forEach((x, idx)=>{
+    if(idx>=docState.length || !x) return;
+    const url = x.reusedUrl || x.uploadedUrl;
+    const preview = url || x.localPhoto;
+    if(!preview){ docState[idx] = { fileName:null, previewUrl:null, date:x.date||'' }; return; }
+    docState[idx] = { fileName:x.fileName, previewUrl:preview, date:x.date||'',
+                      reusedUrl:x.reusedUrl||null, reusedFrom:x.reusedFrom||null, uploadedUrl:x.uploadedUrl||null };
+  });
+  (d.driver||[]).forEach((v, idx)=>{ if(idx<driverState.length) driverState[idx].value = v; });
+  addedRisks = Array.isArray(d.risks) ? d.risks : [];
+  if(typeof d.riskIdSeq==='number') riskIdSeq = d.riskIdSeq;
+  return ['app','driverDocsScreen','driverScreen'].includes(d.screen) ? d.screen : 'app';
+}
 </script>
 
 <script>
