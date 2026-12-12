@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Checklist Camioneta — Inspección pre-uso</title>
 <link rel="manifest" href="./manifest.json">
 <meta name="theme-color" content="#182430">
@@ -753,6 +753,20 @@
     padding:12px 22px; border-radius:10px; font-family:'Space Grotesk', sans-serif;
     font-size:13px; cursor:pointer;
   }
+
+  /* ---------- SAFE AREAS (barra de estado / barra de navegación Android) ---------- */
+  #app, #adminScreen, #supervisorScreen, #driverScreen, #driverDocsScreen{
+    box-sizing:border-box;
+    padding-top:env(safe-area-inset-top);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  #loginScreen{
+    padding-top:calc(20px + env(safe-area-inset-top));
+    padding-bottom:calc(20px + env(safe-area-inset-bottom));
+  }
+  .bottom-bar{ padding-bottom:16px; }
+  .driver-body{ padding-bottom:24px; }
+  .confirm{ padding-bottom:env(safe-area-inset-bottom); }
 </style>
 </head>
 <body>
